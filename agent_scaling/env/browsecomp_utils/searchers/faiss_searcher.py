@@ -28,8 +28,14 @@ class FaissSearcher(BaseSearcher):
     def parse_args(cls, parser):
         parser.add_argument(
             "--index-path",
-            default="/home/dmcduff_fitbit_com/agent-scaling/browsecomp-plus-indexes/qwen3-embedding-4b/*",
-            help="Glob pattern for pickle files (e.g. /path/to/corpus.*.pkl).",
+            # changed (multi-agent-training): was a hardcoded personal abs path; now env-driven
+            # (BROWSECOMP_INDEX_PATH), default relative to the submodule cwd. Build the index with
+            # scripts/build_browsecomp_index.py (see NOTES 2026-06-12 Phase 6).
+            default=os.environ.get(
+                "BROWSECOMP_INDEX_PATH",
+                "browsecomp-plus-indexes/qwen3-embedding-4b/*",
+            ),
+            help="Glob pattern for FAISS index pickle files (env: BROWSECOMP_INDEX_PATH).",
         )
         parser.add_argument(
             "--model-name",

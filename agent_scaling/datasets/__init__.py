@@ -26,3 +26,4 @@ from .simpleqa import SimpleQADataset, SimpleQAInstance
 from .swebench import SWEBenchDataset, SWEBenchInstance
 from .terminalbench import TerminalBenchDataset, TerminalBenchInstance
 from .workbench import WorkbenchDataset, WorkbenchInstance
+from .our_qa import OurQADataset, OurQAInstance  # multi-agent-training (Phase 4)

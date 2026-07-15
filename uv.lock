@@ -12,9 +12,12 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform != 'linux'",
 ]
 
+[options]
+prerelease-mode = "allow"
+
 [[package]]
 name = "agent-scaling"
-version = "0.1.0"
+version = "2.1.3"
 source = { editable = "." }
 dependencies = [
     { name = "datasets" },

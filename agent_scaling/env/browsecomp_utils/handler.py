@@ -29,7 +29,10 @@ class SearchToolHandler:
         )
         searcher_class: Type[BaseSearcher] = SearcherType.get_searcher_class("faiss")
         searcher_class.parse_args(parser)
-        args = parser.parse_args()
+        # changed (multi-agent-training): parse an EMPTY argv (defaults + env), not sys.argv —
+        # under Hydra (run_experiment.py) sys.argv carries Hydra overrides and argparse would
+        # crash on them. Index path comes from defaults/env (BROWSECOMP_INDEX_PATH).
+        args = parser.parse_args([])
         self.searcher = searcher_class(args)
 
         self.snippet_max_tokens = snippet_max_tokens

@@ -20,9 +20,7 @@ eval_prompts:
     local_path: prompts/eval/workbench-grader.yaml
 env:
   name: workbench
-  tools:
-    - send_email
-    - search_emails
-    - create_event
-    - search_events
-    - submit
+  # No `tools:` allow-list: the workbench env exposes the full upstream WorkBench
+  # toolkit (27 real CSV-backed tools + `submit`). An empty/absent list means
+  # "use every tool the env registers" — the agent needs the full surface to
+  # match the ground-truth action sequences.

@@ -1,0 +1,6 @@
+[submodule "third_party/finance-agent"]
+	path = third_party/finance-agent
+	url = https://github.com/vals-ai/finance-agent.git
+[submodule "third_party/WorkBench"]
+	path = third_party/WorkBench
+	url = https://github.com/olly-styles/WorkBench.git

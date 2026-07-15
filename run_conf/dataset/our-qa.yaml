@@ -1,0 +1,6 @@
+dataset_id: our-qa
+from_langfuse: false
+local_path: datasets/our-qa.json
+templates_local_path: prompts/dataset-shared/our-qa.yaml
+env:
+  name: basic

@@ -7,25 +7,16 @@ Tasks are stored as 6 per-domain CSVs under
 is a Python-literal list of function-call strings like
 ``['analytics.create_plot.func(time_min="2023-11-21", ...)']``.
 
-Upstream grading (see ``src/evals/utils.py``) executes both the predicted
+Upstream grading (see ``src/evals/evaluation.py``) executes both the predicted
 and ground-truth actions on the mock business databases and compares the
-resulting state. The full state-comparison evaluator requires porting the
-upstream's stateful tool implementations (16 tools across 5 domains and 5
-mock databases), which is non-trivial.
-
-This adapter implements two grading paths, both honestly described:
-
-- ``is_exact_match``: parses tool calls from the agent's submitted text and
-  compares (tool name + key arguments) against the ground-truth action list.
-  Mirrors upstream's ``is_exact_match`` function. Robust and reproducible.
-- ``is_correct``: not implemented in this adapter (requires state-change
-  simulation against the upstream mock databases). Users seeking that
-  ground-truth metric should run the upstream framework directly. We report
-  ``is_exact_match`` as ``is_correct`` for compatibility with experiment-
-  runner accounting, but the metrics dictionary includes both fields so the
-  distinction is preserved.
+resulting state. This adapter imports that official evaluator and the real
+thread-local CSV-backed tool state from the pinned WorkBench checkout. It reports
+upstream ``is_correct``, ``is_exact_match``, and ``has_side_effects`` separately;
+no regex proxy is aliased to correctness.
 """
 import re
+import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from pydantic import Field
@@ -41,6 +32,26 @@ from agent_scaling.datasets.registry import (
 )
 
 DATASET_IDS = ["workbench"]
+
+_WORKBENCH_DIR = Path(__file__).resolve().parents[2] / "third_party" / "WorkBench"
+if not _WORKBENCH_DIR.is_dir():
+    raise RuntimeError(
+        f"vendored WorkBench not found at {_WORKBENCH_DIR}; run scripts/setup_workbench.sh"
+    )
+if str(_WORKBENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(_WORKBENCH_DIR))
+
+from src.evals.evaluation import (  # noqa: E402
+    has_side_effects as _upstream_has_side_effects,
+    is_correct as _upstream_is_correct,
+    is_exact_match as _upstream_is_exact_match,
+)
+from src.tools import state as _wb_state  # noqa: E402
+
+_wb_state._CSV_PATHS = {
+    key: str(_WORKBENCH_DIR / value)
+    for key, value in _wb_state._CSV_PATHS.items()
+}
 
 # Match upstream-style function calls like:
 #   analytics.create_plot.func(time_min="2023-11-21", value_to_plot="x")
@@ -62,6 +73,12 @@ def _parse_calls(text: str) -> List[Tuple[str, Set[str]]]:
     out: List[Tuple[str, Set[str]]] = []
     for m in _CALL_RE.finditer(text or ""):
         name = m.group("name") or ""
+        # Upstream golds use the `<domain>.<tool>.func(...)` convention; the
+        # trailing `.func` is a calling artifact, not part of the tool name.
+        # Strip it so a gold `analytics.create_plot.func` and an agent's real
+        # `create_plot(...)` call reduce to the same tail name.
+        if name.endswith(".func"):
+            name = name[: -len(".func")]
         tail = name.rsplit(".", 1)[-1]
         args_blob = m.group("args") or ""
         kw_names: Set[str] = set()
@@ -96,6 +113,24 @@ def _is_set_match(
 ) -> bool:
     """Order-insensitive variant: same multiset of (name, args) pairs."""
     return sorted(predicted_actions) == sorted(expected_actions)
+
+
+def _submitted_actions(response: str) -> tuple[List[str], str]:
+    """Extract the canonical action lines emitted by the real ``submit`` tool.
+
+    A missing block is an invalid/incomplete submission, not an empty action list:
+    otherwise a crashed/refusing agent could receive credit on a legitimate no-action
+    ground truth. A successful no-action task explicitly emits ``(none)`` in the block.
+    """
+    block = re.search(r"<ACTIONS>\s*(.*?)\s*</ACTIONS>", response or "", re.S)
+    if block is None:
+        return [], "missing <ACTIONS> submission block"
+    lines = [line.strip() for line in block.group(1).splitlines() if line.strip()]
+    if lines == ["(none)"]:
+        return [], ""
+    if any(line == "(none)" for line in lines):
+        return [], "mixed (none) sentinel with executable actions"
+    return lines, ""
 
 
 @register_dataset_instance(DATASET_IDS)
@@ -156,26 +191,41 @@ class WorkbenchDataset(Dataset):
         instance = instance_output.data_instance
         response = instance_output.agent_output or ""
 
-        # Build the expected-actions list from the normalised JSON.
-        expected_calls_text = "\n".join(
-            (a.get("call") or "") for a in instance.expected_actions
-        )
-        expected_actions = _parse_calls(expected_calls_text)
-        predicted_actions = _parse_calls(response)
+        expected_action_lines = [
+            str(a.get("call") or "").strip()
+            for a in instance.expected_actions
+            if str(a.get("call") or "").strip()
+        ]
+        predicted_action_lines, extraction_error = _submitted_actions(response)
 
-        exact_match = _is_exact_match(predicted_actions, expected_actions)
-        set_match = _is_set_match(predicted_actions, expected_actions)
+        # These are the pinned upstream WorkBench v2 metrics. is_correct replays
+        # predicted and gold actions from pristine thread-local state and compares
+        # every mutable state table; has_side_effects separately detects harmful
+        # state changes when the task is not correctly completed.
+        correct = _upstream_is_correct(
+            predicted_action_lines, expected_action_lines, extraction_error
+        )
+        exact_match = (
+            not extraction_error
+            and _upstream_is_exact_match(predicted_action_lines, expected_action_lines)
+        )
+        side_effects = _upstream_has_side_effects(predicted_action_lines, correct)
+
+        predicted_structural = _parse_calls("\n".join(predicted_action_lines))
+        expected_structural = _parse_calls("\n".join(expected_action_lines))
+        set_match = _is_set_match(predicted_structural, expected_structural)
 
         return {
-            # `is_correct` is wired so the experiment-runner accounting works;
-            # we treat exact_match as the most defensible structural proxy for
-            # upstream's state-based is_correct.
-            "is_correct": exact_match,
+            "is_correct": correct,
             "is_exact_match": exact_match,
             "is_set_match": set_match,
-            "n_predicted_calls": len(predicted_actions),
-            "n_expected_calls": len(expected_actions),
-            "grading_method": "structural_action_match",
+            "has_side_effects": side_effects,
+            "n_predicted_calls": len(predicted_action_lines),
+            "n_expected_calls": len(expected_action_lines),
+            "grading_method": "upstream_state_transition_v2",
+            "ground_truth_version": "v2",
+            "evaluation_error": extraction_error,
+            "predicted_actions": predicted_action_lines,
             "extracted_answer": response[:500],
         }
 
@@ -186,10 +236,13 @@ class WorkbenchDataset(Dataset):
         exact = sum(1 for e in eval_outputs if bool(e.get("is_exact_match")))
         sset = sum(1 for e in eval_outputs if bool(e.get("is_set_match")))
         correct = sum(1 for e in eval_outputs if bool(e.get("is_correct")))
+        side_effects = sum(1 for e in eval_outputs if bool(e.get("has_side_effects")))
         return {
             "avg_accuracy": correct / len(eval_outputs),
             "exact_match_rate": exact / len(eval_outputs),
             "set_match_rate": sset / len(eval_outputs),
             "n": len(eval_outputs),
             "n_correct": correct,
+            "side_effect_rate": side_effects / len(eval_outputs),
+            "n_side_effects": side_effects,
         }

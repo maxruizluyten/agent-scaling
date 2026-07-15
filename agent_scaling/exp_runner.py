@@ -12,6 +12,10 @@ from tqdm import tqdm
 from agent_scaling.agents import AgentSystem
 from agent_scaling.config.run import RunConfig
 from agent_scaling.datasets import Dataset, DatasetInstance
+from agent_scaling.llm.callbacks.local_logger import (
+    reset_token_accumulator,
+    snapshot_tokens,
+)
 from agent_scaling.logger import logger
 from agent_scaling.utils import write_json, write_yaml
 
@@ -146,6 +150,7 @@ class ExperimentRunner:
         with context_manager as span:
             agent = self.config.get_agent()
             try:
+                reset_token_accumulator()  # per-instance token capture (this thread)
                 output = agent.run_agent(
                     instance,
                     instance_dir=instance_dir,
@@ -154,6 +159,23 @@ class ExperimentRunner:
                 )
                 inst_metrics = self.dataset.get_instance_eval_metrics(output)
                 inst_output = self.dataset.get_instance_eval_output(output)
+                # tokens go ONLY into the saved artifact, not the returned metrics
+                # (so dataset.get_metrics aggregation is unaffected). The global
+                # accumulator is only trustworthy when instances run sequentially;
+                # under run_parallel() emit a -1 sentinel (records bridge -> error row).
+                if getattr(self, "_token_capture_safe", True):
+                    _tok = snapshot_tokens()
+                    metrics_with_tokens = {
+                        **inst_metrics,
+                        "total_tokens": _tok["total"],
+                        "prompt_tokens": _tok["prompt"],
+                        "completion_tokens": _tok["completion"],
+                    }
+                else:
+                    metrics_with_tokens = {
+                        **inst_metrics,
+                        "total_tokens": -1, "prompt_tokens": -1, "completion_tokens": -1,
+                    }
                 if isinstance(span, LangfuseSpan):
                     span.update(
                         input=instance.get_prompt_info(),
@@ -169,7 +191,7 @@ class ExperimentRunner:
                     output_save = InstanceSave(
                         inp=instance.get_prompt_info(),
                         output=inst_output,
-                        metrics=inst_metrics,  # type: ignore
+                        metrics=metrics_with_tokens,  # type: ignore
                         expected_output=instance.expected_output,
                     )
                     write_yaml(
@@ -211,6 +233,10 @@ class ExperimentRunner:
         Args:
             num_workers: Maximum number of worker processes
         """
+        # Per-instance token capture uses a process-global accumulator that is only
+        # correct when instances run one-at-a-time; mark it unsafe so concurrent
+        # instances record a -1 token sentinel instead of cross-contaminated totals.
+        self._token_capture_safe = False
         # Prepare work items
         instances = self._get_instances()
 

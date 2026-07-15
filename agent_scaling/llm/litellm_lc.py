@@ -6,8 +6,9 @@ from typing import Any, Dict, List, Mapping, Optional, cast
 import litellm
 import langfuse
 
-# Auto-drop unsupported params (e.g., temperature=0 for gpt-5 models)
-litellm.drop_params = True
+# changed (multi-agent-training): fail loudly on unsupported sampling params
+# instead of silently dropping them (CLAUDE.md "fail loudly, never silently").
+litellm.drop_params = False
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import generate_from_stream
 from langchain_core.messages import AIMessage, BaseMessage

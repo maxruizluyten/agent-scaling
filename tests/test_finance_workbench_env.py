@@ -49,43 +49,64 @@ def test_finance_agent_env_resolves_yaml_tools():
     assert "Final Answer" in ret and "6" in ret
 
 
-def test_workbench_env_resolves_yaml_tools_and_logs_actions():
+def test_workbench_env_exposes_full_upstream_toolkit_and_grades_side_effects():
+    """The env wraps the real upstream WorkBench toolkit (27 tools + submit) so
+    the agent can perform the genuine business actions the golds require. With no
+    `tools:` allow-list the full surface is exposed; `submit` serializes only the
+    SIDE-EFFECT calls (read/search are excluded) into an <ACTIONS> block in the
+    canonical ``tool(arg=value, ...)`` form the grader parses."""
     inst = WorkbenchInstance(
         task_id="wb-001",
         instructions="Email Bob about Monday standup",
-        expected_actions=[{"tool": "send_email", "args": {"to": "bob@example.com"}}],
+        expected_actions=[
+            {"call": (
+                "email.send_email.func(recipient='bob@example.com', "
+                "subject='Standup', body='Mon 9am')"
+            )}
+        ],
     )
-    env = WorkbenchEnvironment(
-        dataset_instance=inst,
-        tools=["send_email", "search_emails", "create_event", "search_events", "submit"],
+    env = WorkbenchEnvironment(dataset_instance=inst)  # no allow-list -> all tools
+    names = set(env.tools.keys())
+    # the gold-required side-effect tools + a read tool + submit must all be present
+    for required in ("send_email", "create_event", "create_plot", "update_customer",
+                     "search_emails", "submit"):
+        assert required in names, f"{required} missing from {sorted(names)}"
+    assert len(names) >= 28  # 27 upstream tools + submit
+
+    # a READ tool (excluded from grading) and a SIDE-EFFECT tool (graded), with
+    # the REAL upstream arg names.
+    env.tools["search_emails"].invoke({"query": "standup"})
+    env.tools["send_email"].invoke(
+        {"recipient": "bob@example.com", "subject": "Standup", "body": "Mon 9am"}
     )
-    expected_tools = {
-        "send_email",
-        "search_emails",
-        "create_event",
-        "search_events",
-        "submit",
-    }
-    assert set(env.tools.keys()) == expected_tools
+    assert [e["tool"] for e in env.action_log] == [
+        "email.search_emails", "email.send_email",
+    ]
+    assert env.action_log[1]["side_effect"] is True
+    assert env.action_log[0]["side_effect"] is False
 
-    env.send_email.invoke({"to": "bob@example.com", "subject": "Standup", "body": "Mon 9am"})
-    env.create_event.invoke({
-        "title": "Standup",
-        "attendees": "bob",
-        "date": "Mon",
-        "time": "9am",
-    })
-    assert len(env.action_log) == 2
-    assert env.action_log[0]["tool"] == "send_email"
-    assert env.action_log[1]["tool"] == "create_event"
+    ret = env.submit.invoke({"reasoning": "Searched inbox, emailed Bob"})
+    # only the side-effect call appears in the graded <ACTIONS> block
+    import re as _re
+    block = _re.search(r"<ACTIONS>(.*?)</ACTIONS>", ret, _re.S).group(1)
+    assert "send_email(" in block and "search_emails" not in block
 
-    ret = env.submit.invoke({"reasoning": "Sent email + created calendar event"})
+    # end-to-end: the grader matches the gold against the executed side effect
+    from agent_scaling.datasets.base import DatasetInstanceOutput
+    ds = WorkbenchDataset.__new__(WorkbenchDataset)
+    metrics = WorkbenchDataset.get_instance_eval_metrics(
+        ds, DatasetInstanceOutput(data_instance=inst, agent_output=ret)
+    )
+    assert metrics["is_correct"] is True
+    assert metrics["has_side_effects"] is False
+    assert metrics["grading_method"] == "upstream_state_transition_v2"
+    assert metrics["n_predicted_calls"] == 1 and metrics["n_expected_calls"] == 1
+
     assert env.env_done() is True
     assert env.success is True
-    # submit must surface the answer text and the recorded tool calls so the
-    # grader can evaluate both the reasoning and the action sequence.
-    assert "Final Answer" in ret and "Sent email" in ret
-    assert "send_email" in ret and "create_event" in ret
+    # submit must surface the answer text so the grader (and single-agent's
+    # trajectory[-1].observation -> agent_output) sees it.
+    assert "Final Answer" in ret and "Searched inbox, emailed Bob" in ret
 
 
 def test_finance_agent_instance_round_trip_through_normalized_json():
@@ -208,6 +229,7 @@ def test_finance_agent_converter_emits_dataset_envelope(tmp_path):
     would crash ``Dataset.from_json``."""
     import json
     import subprocess
+    import sys
 
     upstream = tmp_path / "upstream"
     (upstream / "data").mkdir(parents=True)
@@ -218,7 +240,7 @@ def test_finance_agent_converter_emits_dataset_envelope(tmp_path):
     )
     out = tmp_path / "out.json"
     subprocess.run(
-        ["python", "scripts/_convert_finance_agent.py",
+        [sys.executable, "scripts/_convert_finance_agent.py",
          "--upstream-dir", str(upstream), "--out", str(out)],
         check=True,
     )
@@ -232,18 +254,19 @@ def test_finance_agent_converter_emits_dataset_envelope(tmp_path):
     assert payload["instances"][1]["expected_answer"] == "Paris"
 
 
-def test_workbench_structural_grader_exact_match(tmp_path):
-    """The structural grader mirrors upstream's is_exact_match: same tool calls
-    in the same order, with matching kwarg name sets."""
+def test_workbench_upstream_state_grader_correct_transition(tmp_path):
+    """Correctness comes from replayed upstream state, not kwarg-name regexes."""
     from agent_scaling.datasets.base import DatasetInstanceOutput
     from agent_scaling.datasets.workbench import WorkbenchDataset, WorkbenchInstance
 
     inst = WorkbenchInstance(
         task_id="wb-1",
-        instructions="Email Bob and create event",
+        instructions="Email Bob",
         expected_actions=[
-            {"call": 'send_email(to="bob@example.com", subject="x", body="y")'},
-            {"call": 'create_event(title="standup", attendees="bob", date="Mon", time="9am")'},
+            {"call": (
+                "email.send_email(recipient='bob@example.com', "
+                "subject='hi', body='see you')"
+            )},
         ],
     )
     ds = WorkbenchDataset(
@@ -253,20 +276,21 @@ def test_workbench_structural_grader_exact_match(tmp_path):
         use_llm_eval=False,
     )
 
-    # Predicted text contains both calls in the same order with matching args
     predicted = (
-        'send_email(to="bob@example.com", subject="hi", body="see you")\n'
-        'create_event(title="standup", attendees="bob", date="Mon", time="9am")'
+        "Final Answer: done\n<ACTIONS>\n"
+        "email.send_email(recipient='bob@example.com', subject='hi', body='see you')\n"
+        "</ACTIONS>"
     )
     output = DatasetInstanceOutput(data_instance=inst, agent_output=predicted)
     metrics = ds.get_instance_eval_metrics(output)
     assert metrics["is_exact_match"] is True
     assert metrics["is_correct"] is True
-    assert metrics["grading_method"] == "structural_action_match"
+    assert metrics["has_side_effects"] is False
+    assert metrics["grading_method"] == "upstream_state_transition_v2"
 
 
-def test_workbench_structural_grader_wrong_actions(tmp_path):
-    """Wrong actions should fail exact-match and set-match."""
+def test_workbench_upstream_state_grader_wrong_actions(tmp_path):
+    """Wrong actions fail correctness and report harmful side effects."""
     from agent_scaling.datasets.base import DatasetInstanceOutput
     from agent_scaling.datasets.workbench import WorkbenchDataset, WorkbenchInstance
 
@@ -274,7 +298,10 @@ def test_workbench_structural_grader_wrong_actions(tmp_path):
         task_id="wb-2",
         instructions="Email Bob",
         expected_actions=[
-            {"call": 'send_email(to="bob@example.com", subject="x", body="y")'},
+            {"call": (
+                "email.send_email(recipient='bob@example.com', "
+                "subject='x', body='y')"
+            )},
         ],
     )
     ds = WorkbenchDataset(
@@ -283,12 +310,63 @@ def test_workbench_structural_grader_wrong_actions(tmp_path):
     )
     output = DatasetInstanceOutput(
         data_instance=inst,
-        agent_output='search_emails(query="anything")',
+        agent_output=(
+            "Final Answer: did something else\n<ACTIONS>\n"
+            "calendar.create_event(event_name='wrong', participant_email='x@example.com', "
+            "event_start='2023-11-30 10:00:00', duration='30')\n</ACTIONS>"
+        ),
     )
     metrics = ds.get_instance_eval_metrics(output)
     assert metrics["is_exact_match"] is False
     assert metrics["is_set_match"] is False
     assert metrics["is_correct"] is False
+    assert metrics["has_side_effects"] is True
+
+
+def test_workbench_no_action_requires_explicit_submit_block():
+    from agent_scaling.datasets.base import DatasetInstanceOutput
+    from agent_scaling.datasets.workbench import WorkbenchDataset, WorkbenchInstance
+
+    inst = WorkbenchInstance(
+        task_id="wb-none", instructions="Do nothing if the condition is false",
+        expected_actions=[],
+    )
+    ds = WorkbenchDataset(dataset_id="workbench", instances=[inst], use_llm_eval=False)
+    submitted = ds.get_instance_eval_metrics(DatasetInstanceOutput(
+        data_instance=inst,
+        agent_output="Final Answer: no action needed\n<ACTIONS>\n(none)\n</ACTIONS>",
+    ))
+    missing = ds.get_instance_eval_metrics(DatasetInstanceOutput(
+        data_instance=inst, agent_output="I refuse",
+    ))
+    assert submitted["is_correct"] is True
+    assert missing["is_correct"] is False
+    assert "missing <ACTIONS>" in missing["evaluation_error"]
+
+
+def test_workbench_today_chart_end_date_matches_upstream_equivalence():
+    from agent_scaling.datasets.base import DatasetInstanceOutput
+    from agent_scaling.datasets.workbench import WorkbenchDataset, WorkbenchInstance
+
+    inst = WorkbenchInstance(
+        task_id="wb-date", instructions="Plot the metric since September 26",
+        expected_actions=[{"call": (
+            'analytics.create_plot.func(time_min="2023-09-26", '
+            'time_max="2023-11-29", value_to_plot="session_duration_seconds", '
+            'plot_type="bar")'
+        )}],
+    )
+    ds = WorkbenchDataset(dataset_id="workbench", instances=[inst], use_llm_eval=False)
+    metrics = ds.get_instance_eval_metrics(DatasetInstanceOutput(
+        data_instance=inst,
+        agent_output=(
+            'Final Answer: done\n<ACTIONS>\n'
+            'analytics.create_plot(time_min="2023-09-26", time_max="2023-11-30", '
+            'value_to_plot="session_duration_seconds", plot_type="bar")\n'
+            '</ACTIONS>'
+        ),
+    ))
+    assert metrics["is_correct"] is True
 
 
 def test_finance_agent_rubric_grader_path(monkeypatch):
@@ -336,25 +414,28 @@ def test_finance_agent_rubric_grader_path(monkeypatch):
 
 def test_workbench_converter_emits_dataset_envelope(tmp_path):
     """The converter must consume the real upstream
-    ``data/processed/queries_and_answers/*.csv`` layout."""
+    ``data/processed/tasks_and_outcomes/*_tasks_and_outcomes.csv`` layout
+    (upstream renamed queries_and_answers->tasks_and_outcomes, query/answer->
+    task/outcome)."""
     import json
     import subprocess
+    import sys
 
     import csv as _csv
     upstream = tmp_path / "upstream"
-    qa = upstream / "data" / "processed" / "queries_and_answers"
+    qa = upstream / "data" / "processed" / "tasks_and_outcomes"
     qa.mkdir(parents=True)
-    with (qa / "analytics_queries_and_answers.csv").open("w", newline="") as fh:
+    with (qa / "analytics_tasks_and_outcomes.csv").open("w", newline="") as fh:
         w = _csv.writer(fh, quoting=_csv.QUOTE_ALL)
-        w.writerow(["query", "answer", "base_template", "chosen_template", "domains"])
+        w.writerow(["task", "outcome", "base_template", "chosen_template", "domains"])
         w.writerow([
             "Plot total visits",
             "['analytics.create_plot.func(value=\"visits\")']",
             "T", "T", "['analytics']",
         ])
-    with (qa / "email_queries_and_answers.csv").open("w", newline="") as fh:
+    with (qa / "email_tasks_and_outcomes.csv").open("w", newline="") as fh:
         w = _csv.writer(fh, quoting=_csv.QUOTE_ALL)
-        w.writerow(["query", "answer", "base_template", "chosen_template", "domains"])
+        w.writerow(["task", "outcome", "base_template", "chosen_template", "domains"])
         w.writerow([
             "Email Bob",
             "['send_email(to=\"bob\")']",
@@ -362,7 +443,7 @@ def test_workbench_converter_emits_dataset_envelope(tmp_path):
         ])
     out = tmp_path / "out.json"
     subprocess.run(
-        ["python", "scripts/_convert_workbench.py",
+        [sys.executable, "scripts/_convert_workbench.py",
          "--upstream-dir", str(upstream), "--out", str(out)],
         check=True,
     )

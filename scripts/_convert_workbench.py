@@ -24,8 +24,7 @@ Output schema (matching the format consumed by ``Dataset.from_json``):
           "instructions": "<natural-language query>",
           "expected_actions": [<list of function-call strings>],
           "expected_answer": "<concatenation of function-call strings>",
-          "tools": ["send_email", "search_emails", "create_event",
-                    "search_events", "submit"],
+          "tools": [<all 27 upstream tool names>, "submit"],
           "metadata": {
             "source": "workbench",
             "domains": [...],
@@ -50,13 +49,31 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# changed (multi-agent-training): upstream WorkBench moved task data from
+# data/processed/queries_and_answers/<domain>_queries_and_answers.csv (cols query,answer)
+# to data/processed/tasks_and_outcomes/<domain>_tasks_and_outcomes.csv (cols task,outcome).
 DOMAIN_FILES = [
-    "analytics_queries_and_answers.csv",
-    "calendar_queries_and_answers.csv",
-    "customer_relationship_manager_queries_and_answers.csv",
-    "email_queries_and_answers.csv",
-    "multi_domain_queries_and_answers.csv",
-    "project_management_queries_and_answers.csv",
+    "analytics_tasks_and_outcomes.csv",
+    "calendar_tasks_and_outcomes.csv",
+    "customer_relationship_manager_tasks_and_outcomes.csv",
+    "email_tasks_and_outcomes.csv",
+    "multi_domain_tasks_and_outcomes.csv",
+    "project_management_tasks_and_outcomes.csv",
+]
+
+WORKBENCH_TOOLS = [
+    "create_event", "delete_event", "update_event",
+    "send_email", "delete_email", "forward_email", "reply_email",
+    "create_plot",
+    "create_task", "delete_task", "update_task",
+    "update_customer", "add_customer", "delete_customer",
+    "get_event_information_by_id", "search_events",
+    "get_email_information_by_id", "search_emails",
+    "engaged_users_count", "get_visitor_information_by_id",
+    "traffic_source_count", "total_visits_count",
+    "get_average_session_duration",
+    "get_task_information_by_id", "search_tasks", "search_customers",
+    "find_email_address", "submit",
 ]
 
 
@@ -86,7 +103,7 @@ def _parse_domains(raw: str) -> List[str]:
 
 
 def _domain_from_filename(name: str) -> str:
-    return name.replace("_queries_and_answers.csv", "")
+    return name.replace("_tasks_and_outcomes.csv", "")
 
 
 def convert_domain_csv(csv_path: Path, domain: str) -> List[Dict[str, Any]]:
@@ -95,10 +112,10 @@ def convert_domain_csv(csv_path: Path, domain: str) -> List[Dict[str, Any]]:
     with csv_path.open(newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
         for i, row in enumerate(reader):
-            query = (row.get("query") or "").strip()
+            query = (row.get("task") or "").strip()
             if not query:
                 continue
-            answer_calls = _parse_answer_list(row.get("answer", ""))
+            answer_calls = _parse_answer_list(row.get("outcome", ""))
             domains = _parse_domains(row.get("domains", "")) or [domain]
             expected_answer = "\n".join(answer_calls) if answer_calls else None
             records.append(
@@ -109,13 +126,7 @@ def convert_domain_csv(csv_path: Path, domain: str) -> List[Dict[str, Any]]:
                         {"call": call} for call in answer_calls
                     ],
                     "expected_answer": expected_answer,
-                    "tools": [
-                        "send_email",
-                        "search_emails",
-                        "create_event",
-                        "search_events",
-                        "submit",
-                    ],
+                    "tools": list(WORKBENCH_TOOLS),
                     "metadata": {
                         "source": "workbench",
                         "domains": domains,
@@ -123,7 +134,7 @@ def convert_domain_csv(csv_path: Path, domain: str) -> List[Dict[str, Any]]:
                         or None,
                         "chosen_template": (row.get("chosen_template") or "").strip()
                         or None,
-                        "upstream_path": f"data/processed/queries_and_answers/{csv_path.name}:{i}",
+                        "upstream_path": f"data/processed/tasks_and_outcomes/{csv_path.name}:{i}",
                     },
                 }
             )
@@ -167,7 +178,7 @@ def convert(
     seed: int = 42,
     full_out_json: Optional[Path] = None,
 ) -> int:
-    qa_dir = upstream_dir / "data" / "processed" / "queries_and_answers"
+    qa_dir = upstream_dir / "data" / "processed" / "tasks_and_outcomes"
     if not qa_dir.exists():
         raise FileNotFoundError(
             f"Expected {qa_dir} from upstream olly-styles/WorkBench. "

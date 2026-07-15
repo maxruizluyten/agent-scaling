@@ -1,26 +1,33 @@
 task_description_template: |-
-  The task is to plan and describe the actions an office worker should take to
-  complete a realistic business request, using a small set of common tools
-  (email, calendar, customer-service, etc.).
+  The task is to execute a realistic workplace request in a sandbox using the
+  available email, calendar, analytics, project-management, CRM, and directory
+  tools. Success is determined by the resulting sandbox state, not by describing
+  a hypothetical plan.
 
 task_description_with_tools_template: >-
-  The task is to plan and describe the actions an office worker should take to
-  complete a realistic business request, using a small set of common tools
-  (email, calendar, customer-service, etc.). Use the submit tool to record the
-  ordered list of actions plus any final answer.
+  Today's date is Thursday, 2023-11-30 and the current time is 00:00:00.
+  Remember this benchmark date and time when completing tasks. Meetings must
+  not start before 9am or end after 6pm.
+
+  Execute a realistic workplace request in the sandbox using the available
+  tools. Read/search tools inspect the current records; write tools change the
+  sandbox. Perform the required actions first, then use submit to finish. The
+  environment records executed state-changing actions automatically.
 
 task_behavior_template: |-
   When doing the task:
   - Carefully read the instructions and identify the user's intent.
-  - Plan the minimum set of business actions needed: who to email, what events
-    to create, what records to update, etc.
-  - Use the submit tool to record the action plan and any final answer.
+  - Inspect the relevant records before acting when the request depends on names,
+    IDs, dates, current values, or a condition.
+  - Execute only the minimum state-changing actions required. Do not merely
+    describe what you would do, and avoid unrelated or duplicate side effects.
+  - Verify the result with read tools where useful, then call submit once.
 
 task_instance_template: |-
   Task ID: {{task_id}}
   Instructions: {{question}}
 
 task_output_template: |-
-  Your final submission via the submit tool should include:
-  - An ordered list of the actions you would take (tool name + key arguments).
-  - The final answer or status the user requested, if applicable.
+  In the submit tool's reasoning field, briefly state what was actually completed
+  or why no state-changing action was required. Do not invent an action list in
+  prose: the environment grades the actions you executed through tools.

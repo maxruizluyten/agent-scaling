@@ -1,0 +1,17 @@
+task_description_template: |-
+  The task is to answer the given multiple-choice question by selecting the single best option.
+
+task_description_with_tools_template: |-
+  The task is to answer the given multiple-choice question by selecting the single best option.
+
+task_behavior_template: |-
+  When doing the task:
+  - Read the question and all options carefully.
+  - Reason step by step about which option is correct.
+  - Commit to exactly one option (A, B, C, or D).
+
+task_instance_template: |-
+  {{question}}
+
+task_output_template: |-
+  End your reply with 'FINAL ANSWER: <letter>' where <letter> is one of A, B, C, D.
